@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -49,10 +50,47 @@ def run_ingest(snapshot_data, db_path, from_stdin=False):
 
 
 class IngestTests(unittest.TestCase):
+    def test_shared_snapshot_parser_normalizes_array_and_wrapped_json(self):
+        from common import parse_snapshot
+
+        self.assertEqual(parse_snapshot([{"source": "openrouter"}]),
+                         ([{"source": "openrouter"}], {}))
+        self.assertEqual(parse_snapshot({"data": [{"source": "openrouter"}], "meta": None}),
+                         ([{"source": "openrouter"}], {}))
+        self.assertEqual(parse_snapshot({"data": [], "meta": {"as_of": "today"}}),
+                         ([], {"as_of": "today"}))
+        with self.assertRaisesRegex(ValueError, "data.*array"):
+            parse_snapshot({"wrong": []})
+
+    def test_general_builder_maps_fixed_aa_and_variable_openrouter_fields(self):
+        from general import build_rows
+
+        records = snapshot("2025-01-20T00:00:00Z")["data"]
+        rows, columns, _ = build_rows(
+            [row for row in records if row["source"] in ("artificial-analysis", "openrouter")]
+        )
+        row = next(r for r in rows if r["provider"] == "openai")
+        self.assertEqual((row["aa_openness"], row["or_gpqa_acc"], row["or_gpqa_tasks"]),
+                         (72, 0.6, 20))
+        self.assertIn("or_gpqa_acc", columns)
+
+    def test_design_builder_returns_category_tournament_counts(self):
+        from design import build_rows
+
+        records = [r for r in snapshot("2025-01-20T00:00:00Z")["data"]
+                   if r["source"] == "design-arena"]
+        rows, columns, tournaments, _ = build_rows(records)
+        row = next(r for r in rows if r["provider"] == "openai")
+        model_id = "openai/gpt-5"
+        self.assertEqual((row["da_code_elo"], row["da_website_elo"]), (1250, 1200))
+        self.assertEqual(tournaments[(model_id, "default", "code")], 30)
+        self.assertEqual(tournaments[(model_id, "default", "website")], 40)
+        self.assertIn("da_code_elo", columns)
+
     def test_migrates_v1_placeholder_provider_table(self):
         with tempfile.TemporaryDirectory() as tmp:
             db = Path(tmp) / "v1.sqlite"
-            with sqlite3.connect(db) as conn:
+            with closing(sqlite3.connect(db)) as conn, conn:
                 conn.execute("""CREATE TABLE provider (
                     provider_id TEXT PRIMARY KEY, country TEXT, confidence REAL,
                     country_notes TEXT)""")
@@ -61,7 +99,7 @@ class IngestTests(unittest.TestCase):
 
             result = run_ingest(snapshot("2025-01-20T00:00:00Z"), db)
             self.assertEqual(result.returncode, 0, result.stderr)
-            with sqlite3.connect(db) as conn:
+            with closing(sqlite3.connect(db)) as conn, conn:
                 self.assertEqual(conn.execute("PRAGMA user_version").fetchone(), (3,))
                 self.assertEqual(conn.execute("SELECT provider_id, mapping_status FROM provider WHERE provider_id='openai'").fetchone(),
                                  ("openai", None))
@@ -69,7 +107,7 @@ class IngestTests(unittest.TestCase):
     def test_v1_migration_refuses_to_discard_legacy_provider_annotations(self):
         with tempfile.TemporaryDirectory() as tmp:
             db = Path(tmp) / "annotated-v1.sqlite"
-            with sqlite3.connect(db) as conn:
+            with closing(sqlite3.connect(db)) as conn, conn:
                 conn.execute("""CREATE TABLE provider (
                     provider_id TEXT PRIMARY KEY, country TEXT, confidence REAL,
                     country_notes TEXT)""")
@@ -78,7 +116,7 @@ class IngestTests(unittest.TestCase):
 
             result = run_ingest(snapshot("2025-01-20T00:00:00Z"), db)
             self.assertNotEqual(result.returncode, 0)
-            with sqlite3.connect(db) as conn:
+            with closing(sqlite3.connect(db)) as conn, conn:
                 self.assertEqual(conn.execute("PRAGMA user_version").fetchone(), (1,))
                 self.assertEqual(conn.execute("SELECT country, confidence, country_notes FROM provider").fetchone(),
                                  ("USA", 0.9, "legacy note"))
@@ -89,7 +127,7 @@ class IngestTests(unittest.TestCase):
             result = run_ingest(snapshot("2025-01-20T00:00:00Z", include_second=False), db,
                                 from_stdin=True)
             self.assertEqual(result.returncode, 0, result.stderr)
-            with sqlite3.connect(db) as conn:
+            with closing(sqlite3.connect(db)) as conn, conn:
                 self.assertEqual(conn.execute("SELECT count(*) FROM model").fetchone(), (1,))
 
     def test_ingests_normalized_models_and_benchmark_tables(self):
@@ -98,7 +136,7 @@ class IngestTests(unittest.TestCase):
             result = run_ingest(snapshot("2025-01-20T00:00:00Z"), db)
             self.assertEqual(result.returncode, 0, result.stderr)
 
-            with sqlite3.connect(db) as conn:
+            with closing(sqlite3.connect(db)) as conn, conn:
                 self.assertEqual(conn.execute("SELECT model_id FROM model ORDER BY model_id").fetchall(),
                                  [("anthropic/claude-3",), ("openai/gpt-5",)])
                 self.assertEqual(conn.execute("SELECT aa_openness FROM general WHERE model_id='openai/gpt-5'").fetchone(), (72,))
@@ -128,7 +166,7 @@ class IngestTests(unittest.TestCase):
             db = Path(tmp) / "benchmarks.sqlite"
             first = run_ingest(snapshot("2025-01-20T00:00:00Z"), db)
             self.assertEqual(first.returncode, 0, first.stderr)
-            with sqlite3.connect(db) as conn:
+            with closing(sqlite3.connect(db)) as conn, conn:
                 conn.execute("""INSERT INTO organization
                     (org_id, organization, control_entity, control_country, operating_country,
                      country_basis, evidence_status, notes)
@@ -148,7 +186,7 @@ class IngestTests(unittest.TestCase):
                                           last_run_timestamp="2025-01-31T00:00:00Z"))
             second = run_ingest(newer, db)
             self.assertEqual(second.returncode, 0, second.stderr)
-            with sqlite3.connect(db) as conn:
+            with closing(sqlite3.connect(db)) as conn, conn:
                 self.assertEqual(conn.execute("SELECT count(*) FROM model").fetchone(), (2,))
                 self.assertEqual(conn.execute("SELECT first_seen, last_seen FROM model WHERE model_id='openai/gpt-5'").fetchone(),
                                  (first_seen, "2025-02-01T00:00:00Z"))
@@ -170,7 +208,7 @@ class IngestTests(unittest.TestCase):
             invalid["data"][0]["model_permaslug"] = "missing-separator"
             result = run_ingest(invalid, db)
             self.assertNotEqual(result.returncode, 0)
-            with sqlite3.connect(db) as conn:
+            with closing(sqlite3.connect(db)) as conn, conn:
                 conn.execute("""CREATE TRIGGER reject_metric BEFORE INSERT ON general_metric
                     BEGIN SELECT RAISE(ABORT, 'test transaction failure'); END""")
                 conn.commit()
@@ -178,7 +216,7 @@ class IngestTests(unittest.TestCase):
             failing_update["data"][1]["accuracy"] = 0.75
             result = run_ingest(failing_update, db)
             self.assertNotEqual(result.returncode, 0)
-            with sqlite3.connect(db) as conn:
+            with closing(sqlite3.connect(db)) as conn, conn:
                 self.assertEqual(conn.execute("SELECT value FROM general_metric WHERE model_id='openai/gpt-5' AND metric='acc'").fetchone(), (0.6,))
                 self.assertEqual(conn.execute("SELECT count(*) FROM model").fetchone(), (2,))
                 self.assertEqual(conn.execute("SELECT last_seen FROM model WHERE model_id='openai/gpt-5'").fetchone(),
@@ -219,7 +257,7 @@ class IngestTests(unittest.TestCase):
     def test_v2_migration_converts_provider_mapping_status_and_removes_metadata(self):
         with tempfile.TemporaryDirectory() as tmp:
             db = Path(tmp) / "v2.sqlite"
-            with sqlite3.connect(db) as conn:
+            with closing(sqlite3.connect(db)) as conn, conn:
                 conn.executescript("""
                     CREATE TABLE organization (
                         org_id TEXT PRIMARY KEY, organization TEXT NOT NULL,
@@ -241,7 +279,7 @@ class IngestTests(unittest.TestCase):
 
             result = run_ingest(snapshot("2025-01-20T00:00:00Z"), db)
             self.assertEqual(result.returncode, 0, result.stderr)
-            with sqlite3.connect(db) as conn:
+            with closing(sqlite3.connect(db)) as conn, conn:
                 self.assertEqual(conn.execute("PRAGMA user_version").fetchone(), (3,))
                 self.assertEqual(conn.execute("SELECT provider_id,mapping_status FROM provider WHERE provider_id IN ('verified','supported','tentative','unresolved') ORDER BY provider_id").fetchall(),
                                  [("supported", 2), ("tentative", 1), ("unresolved", None), ("verified", 3)])

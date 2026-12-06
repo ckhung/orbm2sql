@@ -3,43 +3,22 @@
 from __future__ import annotations
 
 import argparse
-import csv
-import io
 import json
 import sqlite3
-import subprocess
 import sys
-from collections import Counter, defaultdict
+from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from common import identity, labels_for_names, slug, strip_date
-from general import AA_FIELDS, OR_BENCH, OR_METRIC
-from design import choose as choose_design_record
+from common import identity, parse_snapshot, slug
+from general import AA_FIELDS, OR_BENCH, OR_METRIC, build_rows as build_general_rows
+from design import build_rows as build_design_rows
 
 ROOT = Path(__file__).resolve().parent
 AA_COLUMNS = [f"aa_{short}" for short in AA_FIELDS.values()]
 PRICE_COLUMNS = ["aa_prompt_mtok", "aa_completion_mtok"]
 SCHEMA_VERSION = 3
-
-
-def _run_csv(script: str, records: list[dict[str, Any]]) -> tuple[list[str], list[dict[str, str]]]:
-    result = subprocess.run(
-        [sys.executable, str(ROOT / script)],
-        input=json.dumps({"data": records}, ensure_ascii=False),
-        text=True, encoding="utf-8", capture_output=True,
-    )
-    if result.returncode:
-        raise ValueError(f"{script} failed: {result.stderr.strip()}")
-    reader = csv.DictReader(io.StringIO(result.stdout, newline=""))
-    if not reader.fieldnames:
-        raise ValueError(f"{script} produced no CSV header")
-    return list(reader.fieldnames), list(reader)
-
-
-def _number(value: str | None) -> float | None:
-    return float(value) if value not in (None, "") else None
 
 
 def _sql_name(value: str) -> str:
@@ -181,24 +160,6 @@ def _migrate_v2(conn: sqlite3.Connection) -> None:
         raise
 
 
-def _design_tournaments(records: list[dict[str, Any]]) -> dict[tuple[str, str, str], int | None]:
-    by_model: dict[str, list[tuple[str, str, dict[str, Any]]]] = defaultdict(list)
-    for record in records:
-        provider, model, name = identity(record["model_permaslug"], record.get("display_name"))
-        by_model[f"{provider}/{model}"].append((name, record["category"], record))
-    selected = {}
-    for model_id, entries in by_model.items():
-        labels = labels_for_names([name for name, _, _ in entries])
-        groups: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
-        for name, category, record in entries:
-            config = labels.get(strip_date(name), "default")
-            groups[(config, slug(category))].append(record)
-        for (config, category), rows in groups.items():
-            stats = choose_design_record(rows).get("tournament_stats") or {}
-            selected[(model_id, config, category)] = stats.get("total")
-    return selected
-
-
 def ingest(records: list[dict[str, Any]], meta: dict[str, Any], db_path: str | Path) -> dict[str, int]:
     """Parse a snapshot first, then atomically replace benchmark data and refresh the view."""
     if not isinstance(records, list) or any(not isinstance(row, dict) for row in records):
@@ -207,8 +168,8 @@ def ingest(records: list[dict[str, Any]], meta: dict[str, Any], db_path: str | P
         raise ValueError("snapshot meta must be an object")
     general_records = [r for r in records if r.get("source") in ("artificial-analysis", "openrouter")]
     design_records = [r for r in records if r.get("source") == "design-arena"]
-    _, general_rows = _run_csv("general.py", general_records)
-    _, design_rows = _run_csv("design.py", design_records)
+    general_rows, _, _ = build_general_rows(general_records)
+    design_rows, _, design_tournaments, _ = build_design_rows(design_records)
 
     metric_map: dict[str, tuple[str, str]] = {}
     for r in general_records:
@@ -236,8 +197,6 @@ def ingest(records: list[dict[str, Any]], meta: dict[str, Any], db_path: str | P
             if normalized in categories and categories[normalized] != category:
                 raise ValueError(f"Design Arena categories normalize to the same identifier: {category!r}")
             categories[normalized] = category
-    design_tournaments = _design_tournaments(design_records)
-
     model_names: dict[str, Counter[str]] = {}
     providers: set[str] = set()
     for r in records:
@@ -299,10 +258,10 @@ def ingest(records: list[dict[str, Any]], meta: dict[str, Any], db_path: str | P
         for row in general_rows:
             model_id = f"{row['provider']}/{row['model']}"
             values = [model_id, row["variant"], row["name"], 0]
-            values.extend(_number(row.get(col)) for col in AA_COLUMNS + PRICE_COLUMNS)
+            values.extend(row.get(col) for col in AA_COLUMNS + PRICE_COLUMNS)
             conn.execute(insert_general, values)
             for col, (benchmark, metric) in metric_map.items():
-                value = _number(row.get(col))
+                value = row.get(col)
                 if value is not None:
                     conn.execute("INSERT INTO general_metric VALUES (?, ?, ?, ?, ?)",
                                  (model_id, row["variant"], benchmark, metric, value))
@@ -312,7 +271,7 @@ def ingest(records: list[dict[str, Any]], meta: dict[str, Any], db_path: str | P
         for row in design_rows:
             model_id = f"{row['provider']}/{row['model']}"
             conn.execute(insert_config, (model_id, row["config"], row["name"],
-                         _number(row.get("da_prompt_mtok")), _number(row.get("da_completion_mtok")),
+                         row.get("da_prompt_mtok"), row.get("da_completion_mtok"),
                          int(row["da_tournaments"]) if row.get("da_tournaments") else None, 0))
             for category in sorted(categories):
                 key = (model_id, row["config"], category)
@@ -322,9 +281,9 @@ def ingest(records: list[dict[str, Any]], meta: dict[str, Any], db_path: str | P
                     (model_id, config, category, elo, win_rate, avg_generation_time_ms, tournaments)
                     VALUES (?, ?, ?, ?, ?, ?, ?)""",
                     (model_id, row["config"], category,
-                     _number(row.get(f"da_{category}_elo")),
-                     _number(row.get(f"da_{category}_win")),
-                     _number(row.get(f"da_{category}_ms")),
+                     row.get(f"da_{category}_elo"),
+                     row.get(f"da_{category}_win"),
+                     row.get(f"da_{category}_ms"),
                      design_tournaments[key]))
 
         _mark_representatives(conn)
@@ -396,12 +355,7 @@ def main() -> None:
     else:
         with open(args.snapshot, encoding="utf-8") as source:
             obj = json.load(source)
-    if isinstance(obj, list):
-        records, meta = obj, {}
-    elif isinstance(obj, dict) and isinstance(obj.get("data"), list):
-        records, meta = obj["data"], obj.get("meta") or {}
-    else:
-        raise ValueError("expected a JSON array or an object containing a 'data' array")
+    records, meta = parse_snapshot(obj)
     counts = ingest(records, meta, args.database)
     if args.verbose:
         print("orbm2sql: " + ", ".join(f"{key}={value}" for key, value in counts.items()), file=sys.stderr)

@@ -51,7 +51,7 @@ OpenRouter, and 1,298 Design Arena records. Those counts describe this snapshot
 only; they change with later snapshots. Each object has a `source` tag and a
 `model_permaslug`; the importer uses those to route and associate the record.
 
-## The database, in plain English
+## The database
 
 ![ER diagram of the orbm2sql database](ordb-schema.png)
 
@@ -75,21 +75,22 @@ may find this information useful.
 
 ### Why `general` and `general_metric` are separate
 
-Despite its broad-sounding name, `general` holds a fixed set of Artificial
-Analysis fields for each `(model_id, variant)`: its capability indices, prices,
-display label, and representative-row flag. Fields such as `aa_openness` come
-directly from Artificial Analysis.
+Despite its broad-sounding name, `general` holds the fixed Artificial Analysis
+fields for each `(model_id, variant)`: capability indices, prices, a display
+label, and the representative-row flag. Fields such as `aa_openness` come from
+Artificial Analysis.
 
-OpenRouter benchmark results are less fixed. Each observation names a benchmark
-and a metric, and new combinations can appear without warning. `general_metric`
-stores one row per `(model_id, variant, benchmark, metric)` and puts the numeric
-result in `value`. An OpenRouter observation can contribute several rows, such
-as an accuracy score, task cost, latency, and task count.
+`general_metric` holds the OpenRouter benchmark results—not Artificial Analysis
+or Design Arena results. An OpenRouter observation names a benchmark and
+provides metrics such as accuracy, cost per task, standard deviation, latency,
+or task count. Each available result becomes a row keyed by
+`(model_id, variant, benchmark, metric)`, with its number in `value`.
 
-Keeping these apart avoids adding a new column to `general` for every new
-OpenRouter benchmark. Otherwise the table would grow continually and most of its
-benchmark columns would be empty for most models. The CSV view pivots the
-normalized rows back into wide columns for convenient filtering and plotting.
+The split is practical. Artificial Analysis provides a fairly stable set of
+named fields; OpenRouter can add benchmarks and metrics at any time. Keeping the
+latter in rows avoids adding a new, mostly-empty column to `general` whenever a
+benchmark appears. The model-summary view pivots those rows into wide CSV columns
+for easy filtering and plotting.
 
 ### The Design Arena tables
 
@@ -98,7 +99,8 @@ applies to a model configuration as a whole, such as its label, prices, and
 tournament count. `design` stores the scores for each configuration/category
 pair: Elo, win rate, latency, and tournament count. For example, a model's
 website result and code result are separate `design` rows, while they can share
-one `design_config` row.
+one `design_config` row. In short: Artificial Analysis goes to `general`,
+OpenRouter to `general_metric`, and Design Arena to `design_config` plus `design`.
 
 ### Provider status and country notes
 
@@ -122,6 +124,29 @@ Country basis matters: incorporation, operating location, headquarters, and
 ultimate control are different things. Read `country_basis` and the notes rather
 than treating every country value as the same claim.
 
+### Creating a Smaller csv suitable to your need
+
+Describe to your favorite chatbot what you intend to do with the
+model(s) yet to be picked from those available at OpenRouter,
+for example "to drive Hermes Agent mostly for coding".
+Also give it the header of benchmark-summary.csv
+and ask it to select the most relevant golumns,
+check how many values are missing in these columns,
+and then build 2 or 3 summary scores from these columns.
+The smaller CSV can then be used for a scatter plot or bubble chart.
+Note that the score is a heuristic, not an objective universal ranking.
+
+You may also want to keep `aa_openness` for filtering rows
+when openness or weight availability matters.
+
+If you want to include or exclude models based on attributed country
+(for example, to exclude models trained with CCP ideology), use
+`country` together with `mapping_status` and `evidence_status`.
+Be warned that this is a screen based on the provider organization's
+attribution, not proof of a model's training data, ideology, or behavior.
+Treat NULL or tentative entries as unknown/weak evidence,
+not as evidence for the opposite conclusion.
+
 The importer does not bundle or copy a second static set of provider data from
 `provider.sqlite`. Keep the populated `orbm.sqlite` as the curated working
 database. The schema can be created for a new database, but newly observed
@@ -137,7 +162,7 @@ disappear from a later snapshot stay in the registry, with empty benchmark
 cells. A failed import rolls back its benchmark changes.
 
 General and Design Arena representative rows are selected using the existing
-`general.py`, `design.py`, and `representative.py` rules; unlike variants or
+`general.py`, `design.py`, and `representative.py` rules; different variants or
 configurations are not averaged together. These rankings use completeness and
 benchmark-specific tie-breakers. They are practical selection heuristics, not a
 single universal measure of model quality.

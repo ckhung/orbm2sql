@@ -36,14 +36,8 @@ def choose_aa(rows: list[dict[str, Any]]) -> dict[str, Any]:
                                     str(r.get("display_name") or "")))
 
 
-def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("-v", "--verbose", action="store_true", help="write informational diagnostics to stderr")
-    args = ap.parse_args()
-    records, meta = load_records()
-
+def build_rows(records: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[str], list[str]]:
     aa_raw = defaultdict(list)
-    aa_names = defaultdict(list)
     for r in records:
         if r.get("source") != "artificial-analysis":
             continue
@@ -52,7 +46,6 @@ def main() -> None:
             raise ValueError(f"Artificial Analysis record missing model_permaslug: {r}")
         provider, model, name = identity(raw, r.get("display_name"))
         aa_raw[(provider, model)].append((raw, name, r))
-        aa_names[(provider, model)].append(name)
 
     # Derive variant labels once per normalized model; raw slugs link OpenRouter
     # records to the corresponding Artificial Analysis variant when possible.
@@ -154,8 +147,7 @@ def main() -> None:
         rows.append(row)
 
     cols = ["provider", "model", "variant", "name"] + aa_cols + sorted(orcols)
-    write_csv(rows, cols)
-    report(args.verbose, records, rows, cols, meta, [
+    notes = [
         f"Artificial Analysis normalized model keys: {len(aa_raw)}",
         f"Artificial Analysis model/variant groups: {len(aa_rows)}",
         f"Duplicate AA compound groups resolved: {aa_duplicate_groups}; extra records: {aa_duplicate_extras}",
@@ -164,7 +156,18 @@ def main() -> None:
         "Compound duplicate rule: most non-empty AA fields; then highest mean AA index; then display name",
         "OpenRouter observations: latest timestamp wins within each compound key and metric",
         "Prices are source currency units per million tokens (source price × 1,000,000).",
-    ])
+    ]
+    return rows, cols, notes
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("-v", "--verbose", action="store_true", help="write informational diagnostics to stderr")
+    args = ap.parse_args()
+    records, meta = load_records()
+    rows, cols, notes = build_rows(records)
+    write_csv(rows, cols)
+    report(args.verbose, records, rows, cols, meta, notes)
 
 
 if __name__ == "__main__":

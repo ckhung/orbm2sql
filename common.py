@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Shared helpers for orbm2csv."""
+"""Shared helpers for orbm2sql."""
 from __future__ import annotations
 import csv, json, re, sys
 from collections import Counter
@@ -9,13 +9,22 @@ from typing import Any
 PRICE_SCALE = Decimal("1000000")
 
 
-def load_records() -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    obj = json.load(sys.stdin)
+def parse_snapshot(obj: Any) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     if isinstance(obj, list):
-        return obj, {}
-    if not isinstance(obj, dict) or not isinstance(obj.get("data"), list):
-        raise ValueError("expected a JSON array or an object containing a 'data' array on stdin")
-    return obj["data"], obj.get("meta", {})
+        records, meta = obj, {}
+    elif isinstance(obj, dict) and isinstance(obj.get("data"), list):
+        records, meta = obj["data"], obj.get("meta") or {}
+    else:
+        raise ValueError("expected a JSON array or an object containing a 'data' array")
+    if any(not isinstance(row, dict) for row in records):
+        raise ValueError("snapshot data must be an array of objects")
+    if not isinstance(meta, dict):
+        raise ValueError("snapshot meta must be an object")
+    return records, meta
+
+
+def load_records() -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    return parse_snapshot(json.load(sys.stdin))
 
 
 def number(value: Any) -> Any:
@@ -196,7 +205,7 @@ def report(verbose: bool, records: list[dict[str, Any]], rows: list[dict[str, An
     if not verbose:
         return
     counts = Counter(r.get("source", "<missing>") for r in records)
-    lines = [f"orbm2csv: {len(rows)} rows, {len(columns)} columns",
+    lines = [f"orbm2sql: {len(rows)} rows, {len(columns)} columns",
              "input records: " + ", ".join(f"{k}={v}" for k, v in sorted(counts.items())),
              f"snapshot as_of: {meta.get('as_of', '<not supplied>')}"]
     lines.extend(notes)

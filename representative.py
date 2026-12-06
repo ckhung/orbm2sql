@@ -92,7 +92,7 @@ def main():
         multi = sum(len(rs) > 1 for rs in groups.values())
         method = ("highest tournament count; then completeness, mean Elo, lower latency"
                   if is_design else "most complete; then mean normalized AA/OR score; then baseline preference")
-        print(f"orbm2csv representative: {len(rows)} rows -> {len(output)} models; "
+        print(f"orbm2sql representative: {len(rows)} rows -> {len(output)} models; "
               f"{multi} models had multiple variants/configs", file=sys.stderr)
         print(f"selection: {method}", file=sys.stderr)
 

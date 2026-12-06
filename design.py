@@ -29,12 +29,8 @@ def choose(rows: list[dict[str, Any]]) -> dict[str, Any]:
     return max(rows, key=rank)
 
 
-def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("-v", "--verbose", action="store_true", help="write informational diagnostics to stderr")
-    args = ap.parse_args()
-    records, meta = load_records()
-
+def build_rows(records: list[dict[str, Any]]) -> tuple[
+        list[dict[str, Any]], list[str], dict[tuple[str, str, str], int | None], list[str]]:
     by_model = defaultdict(list)
     for r in records:
         if r.get("source") != "design-arena":
@@ -52,7 +48,7 @@ def main() -> None:
     for key, entries in by_model.items():
         labels = labels_for_names([name for name, _, _, _ in entries])
         name_configs[key] = labels
-        for name, cat, r, raw in entries:
+        for name, cat, r, _ in entries:
             config = labels.get(strip_date(name), "default")
             grouped[(key[0], key[1], config, cat)].append(r)
             model_names.setdefault((key[0], key[1], config), []).append(name)
@@ -112,8 +108,11 @@ def main() -> None:
         pre = f"da_{slug(cat)}"
         catcols += [f"{pre}_elo", f"{pre}_win", f"{pre}_ms"]
     cols = ["provider", "model", "config", "name", "da_prompt_mtok", "da_completion_mtok", "da_tournaments"] + catcols
-    write_csv(rows, cols)
-    report(args.verbose, records, rows, cols, meta, [
+    tournament_counts = {
+        (f"{p}/{m}", config, slug(category)): (r.get("tournament_stats") or {}).get("total")
+        for (p, m, config, category), r in selected.items()
+    }
+    notes = [
         f"Categories: {len(categories)} ({', '.join(sorted(categories))})",
         f"Model/config/category groups: {len(grouped)}",
         f"Duplicate compound-key/category groups resolved: {duplicate_groups}; extra records: {extra_rows}",
@@ -121,7 +120,18 @@ def main() -> None:
         f"Model/config groups with conflicting prices resolved by latest release suffix: {price_conflicts}",
         "Tournament count is the maximum observed count for that configuration, not a sum across categories.",
         "Prices are source currency units per million tokens (source price × 1,000,000).",
-    ])
+    ]
+    return rows, cols, tournament_counts, notes
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("-v", "--verbose", action="store_true", help="write informational diagnostics to stderr")
+    args = ap.parse_args()
+    records, meta = load_records()
+    rows, cols, _, notes = build_rows(records)
+    write_csv(rows, cols)
+    report(args.verbose, records, rows, cols, meta, notes)
 
 
 if __name__ == "__main__":

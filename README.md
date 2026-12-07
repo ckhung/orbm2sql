@@ -40,6 +40,14 @@ curl -fsS -H "Authorization: Bearer $OPENROUTER_API_KEY" \
   ./orbm2sql.py -v - orbm.sqlite
 ```
 
+## A Sample Bubble Chart
+
+See [OpenRouter Model Comparison, v26b](https://ckhung.github.io/scatplot/?c=llm/or26b.json) for a sample bubble chart. The dataset or26b.csv was created by the following command:
+```
+python3 hermes-scores.py < benchmark-summary.csv > or26b.csv
+```
+The program hermes-scores.py was written by ChatGPT with the prompt to create two scores, by summarizing various columns, to compare model suitability for powering Hermes Agent mostly for coding.
+
 ## What's in the JSON
 
 `orbm.json` is a list of observations, not one complete record per model. The

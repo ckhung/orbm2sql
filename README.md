@@ -40,13 +40,13 @@ curl -fsS -H "Authorization: Bearer $OPENROUTER_API_KEY" \
   ./orbm2sql.py -v - orbm.sqlite
 ```
 
-## A Sample Bubble Chart
+## A sample filtering program and a bubble chart
 
 See [OpenRouter Model Comparison, v26b](https://ckhung.github.io/scatplot/?c=llm/or26b.json) for a sample bubble chart. The dataset or26b.csv was created by the following command:
 ```
-python3 hermes-scores.py < benchmark-summary.csv > or26b.csv
+python3 filter/hermes-coding.py < benchmark-summary.csv | mlr --csv filter 'is_not_empty($intelligence_agent_score) && is_not_empty($coding_score)' > or26b.csv
 ```
-The program hermes-scores.py was written by ChatGPT with the prompt to create two scores, by summarizing various columns, to compare model suitability for powering Hermes Agent mostly for coding.
+ChatGPT was given the header of benchmark-summary.csv , and asked to (1) select relevant columns for choosing LLM's to drive a Hermes Agent mainly for coding (2) summarize them into two scores (3) preserve only the resulting scores along with the model provider and model id (separated), country , aa_openness, and pricing information. It then produced the program hermes-coding.py . Miller/mlr was used to remove rows that cannot be plotted. Note that (1) the score is a heuristic, not an objective universal ranking. (2) Removed rows might contain models that are worth consideration.
 
 ## What's in the JSON
 
@@ -132,20 +132,14 @@ Country basis matters: incorporation, operating location, headquarters, and
 ultimate control are different things. Read `country_basis` and the notes rather
 than treating every country value as the same claim.
 
-### Creating a Smaller csv suitable to your need
+### Notes on some columns
 
-Describe to your favorite chatbot what you intend to do with the
-model(s) yet to be picked from those available at OpenRouter,
-for example "to drive Hermes Agent mostly for coding".
-Also give it the header of benchmark-summary.csv
-and ask it to select the most relevant golumns,
-check how many values are missing in these columns,
-and then build 2 or 3 summary scores from these columns.
-The smaller CSV can then be used for a scatter plot or bubble chart.
-Note that the score is a heuristic, not an objective universal ranking.
-
-You may also want to keep `aa_openness` for filtering rows
-when openness or weight availability matters.
+The `aa_openness` field can be used for filtering rows based on
+(1) availability: the ability to use a model via API,
+self-hosting through open weights, and use freely
+with permissive licensing (2) transparency: the degree to which
+a model's methodology and data have been disclosed, shared,
+and permissively licensed.
 
 If you want to include or exclude models based on attributed country
 (for example, to exclude models trained with CCP ideology), use

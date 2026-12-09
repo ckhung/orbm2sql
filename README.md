@@ -1,12 +1,13 @@
 # orbm2sql
 
-`orbm2sql` turns an OpenRouter benchmark JSON snapshot into a local SQLite
-database and two CSV reports. Use the model report to filter, sort, or plot
-benchmarks; use the provider report to inspect the organization and evidence
-behind a provider-country tag.
+`orbm2sql` imports OpenRouter benchmark snapshots into SQLite and exports CSV
+reports to help you filter, sort, and plot models.
+
+It also keeps three nearly static provider-research tables: provider namespaces,
+the organizations they map to, and evidence supporting country/control claims.
 
 Python uses only the standard library. The export scripts need the `sqlite3`
-command-line program. `jq` is only needed if you fetch a fresh snapshot.
+command-line program.
 
 ## Quick start
 
@@ -27,7 +28,7 @@ To fetch a new snapshot:
 ```sh
 export OPENROUTER_API_KEY=sk-or-v1-210fed...
 curl -fsS -H "Authorization: Bearer $OPENROUTER_API_KEY" \
-  'https://openrouter.ai/api/v1/benchmarks' | jq '.data' > orbm.json
+  'https://openrouter.ai/api/v1/benchmarks' > orbm.json
 ./orbm2sql.py -v orbm.json orbm.sqlite
 ```
 
@@ -36,28 +37,36 @@ standard input:
 
 ```sh
 curl -fsS -H "Authorization: Bearer $OPENROUTER_API_KEY" \
-  'https://openrouter.ai/api/v1/benchmarks' | jq '.data' |
+  'https://openrouter.ai/api/v1/benchmarks' |
   ./orbm2sql.py -v - orbm.sqlite
 ```
 
 ## A sample filtering program and a bubble chart
 
-See [OpenRouter Model Comparison, v26b](https://ckhung.github.io/scatplot/?c=llm/or26b.json) for a sample bubble chart. The dataset or26b.csv was created by the following command:
+See [OpenRouter Model Comparison, v26b](https://ckhung.github.io/scatplot/?c=llm/or26b.json)
+for a sample bubble chart. The `or26b.csv` dataset was made with:
+
+```sh
+python3 filter/hermes-coding.py < benchmark-summary.csv | \
+  mlr --csv filter 'is_not_empty($intelligence_agent_score) && is_not_empty($coding_score)' > or26b.csv
 ```
-python3 filter/hermes-coding.py < benchmark-summary.csv | mlr --csv filter 'is_not_empty($intelligence_agent_score) && is_not_empty($coding_score)' > or26b.csv
-```
-ChatGPT was given the header of benchmark-summary.csv , and asked to (1) select relevant columns for choosing LLM's to drive a Hermes Agent mainly for coding (2) summarize them into two scores (3) preserve only the resulting scores along with the model provider and model id (separated), country , aa_openness, and pricing information. It then produced the program hermes-coding.py . Miller/mlr was used to remove rows that cannot be plotted. Note that (1) the score is a heuristic, not an objective universal ranking. (2) Removed rows might contain models that are worth consideration.
+
+ChatGPT was given the header of `benchmark-summary.csv` and asked to choose
+columns useful for coding with Hermes Agent, combine them into two scores, and
+keep the scores alongside provider, model ID, country, `aa_openness`, and
+prices. It produced `filter/hermes-coding.py`; Miller (`mlr`) then removes rows
+missing either score so they can be plotted.
+
+These scores are heuristics, not universal rankings. A removed row may still
+contain a model worth considering.
 
 ## What's in the JSON
 
 `orbm.json` is a list of observations, not one complete record per model. The
 same model can appear in Artificial Analysis, in several OpenRouter benchmark
 runs, and again for multiple Design Arena categories.
-
-The included snapshot has 1,858 records: 260 Artificial Analysis, 300
-OpenRouter, and 1,298 Design Arena records. Those counts describe this snapshot
-only; they change with later snapshots. Each object has a `source` tag and a
-`model_permaslug`; the importer uses those to route and associate the record.
+Each observation has a `source` tag and a `model_permaslug`;
+the importer uses those to determine which table it lands into.
 
 ## The database
 
@@ -73,42 +82,88 @@ release-date suffixes, so dated observations can land on the same model row.
 This is useful for comparison, but it can combine distinct releases; keep the
 original JSON if you need release-level identity.
 
-The provider tables are a separate, manually researched layer. `provider` maps
-the namespace before `/` in a model ID to an `organization`, which is
-possibly (or verified to be) regulated/controlled by the `control_country`.
+The provider tables are separate from the benchmark observations and are
+manually researched. `provider` maps the namespace before `/` in a model ID to
+an `organization`; `control_country` is the country attributed to its controlling
+entity, where that is known.
 `evidence` stores the URLs, excerpts, and check dates that support the
 association claims. People who prefer or want to avoid models controlled
 by certain countries (for example, models trained with CCP ideology)
-may find this information useful.
+may find this information somewhat helpful.
 
-### Why `general` and `general_metric` are separate
+### The sources
 
-Despite its broad-sounding name, `general` holds the fixed Artificial Analysis
-fields for each `(model_id, variant)`: capability indices, prices, a display
-label, and the representative-row flag. Fields such as `aa_openness` come from
-Artificial Analysis.
+The observations come from three distinct sources,
+and fields associated with each source are prefixed accordingly:
+Artificial Analysis (`aa_`), OpenRouter (`or_`), and Design Arena (`da_`).
 
-`general_metric` holds the OpenRouter benchmark results—not Artificial Analysis
-or Design Arena results. An OpenRouter observation names a benchmark and
-provides metrics such as accuracy, cost per task, standard deviation, latency,
-or task count. Each available result becomes a row keyed by
-`(model_id, variant, benchmark, metric)`, with its number in `value`.
+`general` stores the fixed Artificial Analysis fields when available. It has one
+row per `(model_id, variant)`, since a model can have several tested variants.
+A row can still exist for an OpenRouter-only variant; its `aa_` fields are then
+NULL. In this snapshot, the `default` row for `openai/gpt-5.6-luna` has no
+non-NULL `aa_` fields; its benchmark results are in `general_metric`.
+For example, `deepseek/deepseek-v4-flash` has two variants `high` and `max` tested,
+while `openai/gpt-5.6-luna` has two variants `default` and `max` tested.
+<!--
+SELECT model_id, variant
+FROM general
+WHERE model_id IN (
+    SELECT model_id
+    FROM general
+    GROUP BY model_id
+    HAVING COUNT(*) > 1
+)
+ORDER BY model_id, variant;
+-->
+Each result contains capability indices, prices, a display label,
+the representative-row flag, and several fields prefixed with `aa_`
+such as `aa_code`.
 
-The split is practical. Artificial Analysis provides a fairly stable set of
-named fields; OpenRouter can add benchmarks and metrics at any time. Keeping the
-latter in rows avoids adding a new, mostly-empty column to `general` whenever a
-benchmark appears. The model-summary view pivots those rows into wide CSV columns
-for easy filtering and plotting.
+`general_metric` holds benchmark results from OpenRouter.
+It is keyed by `(model_id, variant, benchmark, metric)`,
+not only because different variants of a model may be tested,
+but also because each row contains just a single metric from a single benchmark.
+For example, `anthropic/claude-opus-5` has two variants `default` and `max` tested,
+and so does `z-ai/glm-5.3-flash`,
+while the `default` variant of `openai/gpt-5.6-luna`
+has these metric results `acc`, `cost_task`, `latency_ms`, `tasks` from the `browsecomp` benchmark,
+and similar metric results from `dsqa`. This snapshot also has `widesearch` rows
+for that same variant.
+<!--
+sqlite3 -header -column orbm.sqlite "
+SELECT model_id, variant, benchmark, metric, value
+FROM general_metric
+WHERE model_id = 'openai/gpt-5.6-luna' AND variant = 'default'
+ORDER BY benchmark, metric;
+"
+-->
 
-### The Design Arena tables
+`design_config` stores model/configuration-level information from Design Arena,
+such as the configuration label, prices, and tournament count. `design` stores
+the results for each `(model_id, config, category)` combination: Elo, win rate,
+latency, and category tournament count. A model's website result and code
+result are separate rows, even when they share one configuration.
 
-Design Arena observations are category-specific. `design_config` stores what
-applies to a model configuration as a whole, such as its label, prices, and
-tournament count. `design` stores the scores for each configuration/category
-pair: Elo, win rate, latency, and tournament count. For example, a model's
-website result and code result are separate `design` rows, while they can share
-one `design_config` row. In short: Artificial Analysis goes to `general`,
-OpenRouter to `general_metric`, and Design Arena to `design_config` plus `design`.
+For example, these rows all belong to one model and configuration, but cover
+different Design Arena categories:
+
+| model_id | config | category | Elo | win rate | generation ms |
+|---|---|---|---:|---:|---:|
+| `anthropic/claude-opus-5` | `default` | `3d` | 1306 | 59.6 | 337024 |
+| `anthropic/claude-opus-5` | `default` | `asciiart` | 1332 | 67.4 | 259510 |
+| `anthropic/claude-opus-5` | `default` | `codecategories` | 1370 | 56.8 | 318019 |
+
+<!--
+sqlite3 -header -column orbm.sqlite "
+SELECT model_id, config, category, elo, win_rate,
+       avg_generation_time_ms, tournaments
+FROM design
+WHERE model_id = 'anthropic/claude-opus-5'
+ORDER BY config, category;
+"
+-->
+
+The model-summary view pivots those rows into wide CSV columns for easy filtering and plotting.
 
 ### Provider status and country notes
 
@@ -121,12 +176,12 @@ organization's country/control attribution. Both use the same evidence grades:
 - `1` — tentative
 - `NULL` — unresolved
 
-These are categories, not probabilities. The initial registry covers 50
-provider namespaces (checked 2026-12-04) and has 30 evidence records: 18
-primary-source records and 12 directory/context records. The OpenRouter provider
-directory helps find candidate organizations; it is not primary proof of
-corporate control. This is screening research, not legal due diligence. A
-country tag is not a claim about a model's ideology or behavior.
+These are categories, not probabilities. The registry covers 50 provider
+namespaces and has 60 evidence records: 48 primary-source records and 12
+directory/context records. The OpenRouter provider directory helps find candidate
+organizations; it is not primary proof of corporate control. This is screening
+research, not legal due diligence. A country tag is not a claim about a model's
+ideology or behavior.
 
 Country basis matters: incorporation, operating location, headquarters, and
 ultimate control are different things. Read `country_basis` and the notes rather
@@ -134,12 +189,9 @@ than treating every country value as the same claim.
 
 ### Notes on some columns
 
-The `aa_openness` field can be used for filtering rows based on
-(1) availability: the ability to use a model via API,
-self-hosting through open weights, and use freely
-with permissive licensing (2) transparency: the degree to which
-a model's methodology and data have been disclosed, shared,
-and permissively licensed.
+The `aa_openness` field can help filter for models with greater openness. It
+reflects Artificial Analysis's assessment of availability (such as API access,
+open weights, and licensing) and transparency about a model's methods and data.
 
 If you want to include or exclude models based on attributed country
 (for example, to exclude models trained with CCP ideology), use
